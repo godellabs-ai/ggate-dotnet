@@ -23,7 +23,7 @@ namespace GodelGate;
 /// open, as does a client that has not yet heard from the Console.</summary>
 public sealed class GateClient : IAsyncDisposable
 {
-    public const string Version = "0.4.0";
+    public const string Version = "0.5.0";
     public GateOptions Options { get; }
     private readonly HttpClient _http;
     private readonly Task<Dictionary<string, string>> _workloadIdentity;
