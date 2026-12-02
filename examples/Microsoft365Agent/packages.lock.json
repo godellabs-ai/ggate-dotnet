@@ -297,7 +297,7 @@
       "godelgate.microsoft365": {
         "type": "Project",
         "dependencies": {
-          "GodelGate": "[0.4.0, )",
+          "GodelGate": "[0.5.0, )",
           "Microsoft.Agents.Builder": "[1.9.205, )"
         }
       }
