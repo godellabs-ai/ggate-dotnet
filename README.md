@@ -1,6 +1,6 @@
 # Gödel Gate .NET SDK
 
-SDK 0.5.0 supports .NET 8 and .NET 10 with Gödel Gate Console 0.5.0.
+SDK 0.6.0 supports .NET 8 and .NET 10 with Gödel Gate Console 0.6.0.
 A blocked decision exposes `DetectionUrl` when the Console supplies an event link.
 `ConsoleOutageAction` and `ConsoleOutageFallback` expose the outage settings returned with a scan.
 On HTTP 503 or 504, a partial scan can still enforce a Console policy for the submitted event.
@@ -15,7 +15,7 @@ Pin the release selected by your Console. The versioned GitHub release contains 
 NuGet package files for a local feed; it does not follow changes on `main`.
 
 ```sh
-git clone --branch v0.5.0 --depth 1 https://github.com/godellabs-ai/ggate-dotnet.git ../ggate-dotnet
+git clone --branch v0.6.0 --depth 1 https://github.com/godellabs-ai/ggate-dotnet.git ../ggate-dotnet
 ```
 
 These are local source packages; they have not been published to NuGet. Clone this repository beside
