@@ -10,5 +10,7 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../GodelGate/GodelGate.csproj" />
     <PackageReference Include="Microsoft.SemanticKernel.Abstractions" Version="1.81.0" />
+    <!-- Lift transitive versions past GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89 (fixed in 10.0.16). -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" Condition="'$(TargetFramework)' == 'net8.0'" />
   </ItemGroup>
 </Project>

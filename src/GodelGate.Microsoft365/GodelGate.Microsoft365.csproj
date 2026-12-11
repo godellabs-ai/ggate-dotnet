@@ -9,5 +9,8 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../GodelGate/GodelGate.csproj" />
     <PackageReference Include="Microsoft.Agents.Builder" Version="1.9.205" />
+    <!-- Lift transitive versions past GHSA-jhxf-6qff-p2jg and GHSA-mr7c-36pq-2g89 (fixed in 10.0.16). -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 </Project>
