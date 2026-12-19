@@ -58,6 +58,9 @@ public sealed record ScanOptions
     public string? PermissionMode { get; init; }
     public JsonNode? SourceDetail { get; init; }
     public IReadOnlyList<Attachment>? Attachments { get; init; }
+    /// <summary>Tool call and result only: the harness's id of the tool call, on both the call and its result,
+    /// so the Console can pair a result with its call.</summary>
+    public string? CallId { get; init; }
     public string? Server { get; init; }
     public string? Service { get; init; }
     public JsonNode? ServerInfo { get; init; }

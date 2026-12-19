@@ -120,6 +120,7 @@ public sealed class GateClient : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
         options ??= new ScanOptions();
         if (!Options.Enabled) return Decision.Pass();
+        var (capturedAt, seq) = NextStamp();
         var user = options.HasUser ? GateUser.Normalize(options.User) : GateUser.Resolve(Options.User);
         var subject = Subject(user, options.Framework);
         var pre = !post || options.BeforeDelivery || options.Enforce;
@@ -130,13 +131,16 @@ public sealed class GateClient : IAsyncDisposable
         labels["language"] = "dotnet"; labels["framework"] = options.Framework;
         var request = new JsonObject {
             ["event"] = new JsonObject {
-                ["id"] = Guid.NewGuid().ToString(), ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"),
+                ["id"] = Guid.NewGuid().ToString(), ["timestamp"] = capturedAt.ToString("O"),
                 ["phase"] = pre ? "pre" : "post",
                 ["workload_identity"] = Wire.Node(await _workloadIdentity),
                 ["identity"] = Wire.Node(new { org_id = Options.OrgId, user, host = Options.Host,
                     workstation_id = Options.WorkstationId, agent_source = "agent-framework", agent_name = Options.AgentName,
                     team = Options.Team, agent_version = Version, install_source = "manual" }),
-                ["session"] = Wire.Node(new { agent_id = options.AgentId, agent_type = options.AgentType, session_id = options.SessionId ?? GateSession.Current ?? _session, correlation_id = options.CorrelationId,
+                // Numbered when captured (seq), so the Console keeps this process's order instead of numbering
+                // events as their requests arrive.
+                ["session"] = Wire.Node(new { agent_id = options.AgentId, agent_type = options.AgentType, session_id = options.SessionId ?? GateSession.Current ?? _session,
+                    seq, call_id = string.IsNullOrEmpty(options.CallId) ? null : options.CallId, correlation_id = options.CorrelationId,
                     parent_event_id = options.ParentEventId, repo = options.Repo, source_trust = options.SourceTrust, permission_mode = options.PermissionMode }),
                 ["collector"] = Wire.Node(new { collector_id = Options.CollectorId ?? $"{Options.WorkstationId}:ggate-dotnet-sdk",
                     collector_type = "sdk", name = "ggate-dotnet-sdk", version = Version,
@@ -164,6 +168,25 @@ public sealed class GateClient : IAsyncDisposable
         if (decision.Contained && decision.Blocked) throw new GateAgentContainedException(decision);
         if (options.Enforce && decision.Blocked) throw new GateBlockedException(decision);
         return decision;
+    }
+
+    private static readonly object StampLock = new();
+    private static long _lastSeq;
+
+    /// <summary>The capture time and order number (<c>session.seq</c>) of the next event, read together. The
+    /// Console orders a session by (timestamp, seq) and keeps timestamps to the millisecond, so the order number
+    /// is what orders two events captured in the same millisecond, however their requests arrive. It follows the
+    /// Console's own rule: the Unix time in microseconds, or one more than the last number handed out when that is
+    /// larger. Numbers grow strictly in capture order in this process, and continue above an earlier run's as long
+    /// as the clock did not step back.</summary>
+    private static (DateTimeOffset At, long Seq) NextStamp()
+    {
+        lock (StampLock)
+        {
+            var at = DateTimeOffset.UtcNow;
+            _lastSeq = Math.Max((at.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10, _lastSeq + 1);
+            return (at, _lastSeq);
+        }
     }
 
     /// <summary>Track the Kill Switch. Only a real Console answer can set or clear the lock.</summary>
