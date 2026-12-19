@@ -290,6 +290,41 @@ public sealed class GateTests
     }
 
     [Fact]
+    public async Task ChatClientToolResultNamesItsToolAndCallAndEventsAreNumberedInOrder()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options, http);
+        using var chat = new EchoChat("SO-1 is paid").AsBuilder().UseGodelGate(gate).Build();
+        await chat.GetResponseAsync([new(ChatRole.User, "where is SO-1?"),
+            new(ChatRole.Assistant, [new Microsoft.Extensions.AI.FunctionCallContent("call_1", "get_order", new Dictionary<string, object?> { ["order_id"] = "SO-1" })]),
+            new(ChatRole.Tool, [new Microsoft.Extensions.AI.FunctionResultContent("call_1", "paid")])]);
+        Assert.Equal(["tool_result", "response"], handler.Events.Select(Surface));
+        Assert.Equal("get_order", handler.Events[0]["payload"]!["tool"]!.GetValue<string>());
+        Assert.Equal("call_1", handler.Events[0]["session"]!["call_id"]!.GetValue<string>());
+        Assert.Null(handler.Events[1]["session"]!["call_id"]);
+        var seqs = handler.Events.Select(ev => ev["session"]!["seq"]!.GetValue<long>()).ToList();
+        Assert.True(seqs[0] < seqs[1]);
+        Assert.True(seqs[0] > 1_700_000_000_000_000, "microseconds since the epoch, the Console's scale");
+    }
+
+    [Fact]
+    public async Task EventsCapturedTogetherKeepCaptureOrderWhateverOrderTheyAreSentIn()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options with { Mode = ScanMode.Audit }, http);
+        // Queued steps, and one sent at once in between, reach the Console out of capture order.
+        await gate.ScanPromptAsync("first");
+        await gate.ScanToolCallAsync("search", new { q = "x" }, new ScanOptions { Wait = true, CallId = "call_9" });
+        await gate.ScanResponseAsync("last");
+        await gate.FlushAsync(TimeSpan.FromSeconds(5));
+        var stored = handler.Events.OrderBy(ev => DateTimeOffset.Parse(ev["timestamp"]!.GetValue<string>()).ToUnixTimeMilliseconds())
+            .ThenBy(ev => ev["session"]!["seq"]!.GetValue<long>()).Select(Surface);
+        Assert.Equal(["prompt", "mcp_tool", "response"], stored);
+    }
+
+    [Fact]
     public async Task ChatClientRecordsAStreamedAnswerAndCarriesMedia()
     {
         using var handler = new Handler();

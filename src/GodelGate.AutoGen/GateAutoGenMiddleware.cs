@@ -67,14 +67,14 @@ public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "a
     private async Task ScanToolResultsAsync(ToolCallResultMessage results, CancellationToken ct)
     {
         foreach (var call in results.ToolCalls)
-            await gate.ScanToolResultAsync(call.FunctionName, call.Result ?? "", Metadata, ct);
+            await gate.ScanToolResultAsync(call.FunctionName, call.Result ?? "", Metadata with { CallId = call.ToolCallId }, ct);
     }
 
     private async Task ScanToolCallsAsync(IMessage reply, CancellationToken ct)
     {
         if (reply is ToolCallMessage calls)
             foreach (var call in calls.ToolCalls)
-                await gate.ScanToolCallAsync(call.FunctionName, call.FunctionArguments, Metadata, ct);
+                await gate.ScanToolCallAsync(call.FunctionName, call.FunctionArguments, Metadata with { CallId = call.ToolCallId }, ct);
     }
 
     private static string AnswerText(IMessage reply) => reply is TextMessage or MultiModalMessage ? PromptText(reply) : reply.GetContent() ?? "";

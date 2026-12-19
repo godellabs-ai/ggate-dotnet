@@ -54,8 +54,13 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
         if (last is null) return;
         if (last.Role == ChatRole.Tool)
         {
+            // A result names only its call; the tool's name is on that call, earlier in the history.
+            var names = new Dictionary<string, string>();
+            foreach (var call in history.SelectMany(m => m.Contents).OfType<FunctionCallContent>())
+                if (!string.IsNullOrEmpty(call.CallId)) names[call.CallId] = call.Name;
             foreach (var result in last.Contents.OfType<FunctionResultContent>())
-                await gate.ScanToolResultAsync(result.CallId, result.Result?.ToString() ?? "", scan, ct);
+                await gate.ScanToolResultAsync(names.GetValueOrDefault(result.CallId) ?? result.CallId, result.Result?.ToString() ?? "",
+                    scan with { CallId = result.CallId }, ct);
         }
         else if (last.Role == ChatRole.User)
         {
@@ -68,7 +73,7 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
     private async Task ScanToolCallsAsync(IEnumerable<AIContent> contents, ScanOptions scan, CancellationToken ct)
     {
         foreach (var call in contents.OfType<FunctionCallContent>())
-            await gate.ScanToolCallAsync(call.Name, call.Arguments, scan, ct);
+            await gate.ScanToolCallAsync(call.Name, call.Arguments, scan with { CallId = call.CallId }, ct);
     }
 
     private IEnumerable<Attachment> Attachments(ChatMessage message)
