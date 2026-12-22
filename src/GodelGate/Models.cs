@@ -64,6 +64,11 @@ public sealed record ScanOptions
     public string? Server { get; init; }
     public string? Service { get; init; }
     public JsonNode? ServerInfo { get; init; }
+    /// <summary>Tool result only: the call's arguments (an object, a dictionary, a JsonNode or its JSON text). Only the
+    /// top-level string and number arguments are sent (strings up to 2,048 characters), so the Console can name the
+    /// record the call read (a GitHub issue, a Jira ticket) when the output does not. They are not stored with the
+    /// result: the call's own scan keeps its arguments.</summary>
+    public object? ToolInput { get; init; }
     public string? Kind { get; init; }
     public string? Thinking { get; init; }
     public string? StopReason { get; init; }

@@ -97,7 +97,7 @@ public sealed class GateClient : IAsyncDisposable
     public Task<Decision> ScanToolResultAsync(string tool, string output, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
         ScanAsync(new JsonObject { ["surface"] = "tool_result", ["tool"] = tool, ["output"] = output,
             ["kind"] = options?.Kind ?? "other", ["server"] = options?.Server, ["service"] = options?.Service,
-            ["ok"] = options?.Ok ?? true, ["truncated"] = options?.Truncated ?? false,
+            ["input"] = CallArguments(options?.ToolInput), ["ok"] = options?.Ok ?? true, ["truncated"] = options?.Truncated ?? false,
             ["output_len"] = options?.OutputLength, ["exit_code"] = options?.ExitCode, ["duration_ms"] = options?.DurationMs }, output, true, options, cancellationToken);
 
     public Task<Decision> ScanShellAsync(string command, string[]? argv = null, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
@@ -373,6 +373,36 @@ public sealed class GateClient : IAsyncDisposable
         else if (node is JsonArray array)
             foreach (var value in array) if (value is not null) RemoveNulls(value);
     }
+    // The arguments a tool result carries: enough to name the record its call read, never a file body.
+    private const int MaxArgumentChars = 2048, MaxArguments = 32;
+
+    /// <summary>The top-level string and number arguments of a tool call, sent with its result so the Console can
+    /// name the record the call read (<c>owner</c>/<c>repo</c>/<c>issue_number</c>, <c>issueIdOrKey</c>) when the
+    /// output does not. Long strings (file contents, message bodies) and nested values stay on the call's own
+    /// event.</summary>
+    internal static JsonObject? CallArguments(object? input)
+    {
+        JsonNode? node;
+        try
+        {
+            node = input is string text ? (text.TrimStart().StartsWith('{') ? JsonNode.Parse(text) : null) : Wire.Node(input);
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or NotSupportedException) { return null; }
+        if (node is not JsonObject args) return null;
+        var kept = new JsonObject();
+        foreach (var (key, value) in args)
+        {
+            if (kept.Count >= MaxArguments) break;
+            if (value is not JsonValue scalar) continue;
+            var keep = scalar.GetValueKind() switch {
+                System.Text.Json.JsonValueKind.String => scalar.GetValue<string>().Length <= MaxArgumentChars,
+                System.Text.Json.JsonValueKind.Number => true,
+                _ => false };
+            if (keep) kept[key] = scalar.DeepClone();
+        }
+        return kept.Count > 0 ? kept : null;
+    }
+
     private static void Redact(JsonNode node, ref int count)
     {
         IEnumerable<(string? Key, int Index, JsonNode? Value)> children = node is JsonObject obj
