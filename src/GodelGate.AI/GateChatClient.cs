@@ -54,13 +54,16 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
         if (last is null) return;
         if (last.Role == ChatRole.Tool)
         {
-            // A result names only its call; the tool's name is on that call, earlier in the history.
-            var names = new Dictionary<string, string>();
+            // A result names only its call; the tool's name and arguments are on that call, earlier in the history.
+            var calls = new Dictionary<string, FunctionCallContent>();
             foreach (var call in history.SelectMany(m => m.Contents).OfType<FunctionCallContent>())
-                if (!string.IsNullOrEmpty(call.CallId)) names[call.CallId] = call.Name;
+                if (!string.IsNullOrEmpty(call.CallId)) calls[call.CallId] = call;
             foreach (var result in last.Contents.OfType<FunctionResultContent>())
-                await gate.ScanToolResultAsync(names.GetValueOrDefault(result.CallId) ?? result.CallId, result.Result?.ToString() ?? "",
-                    scan with { CallId = result.CallId }, ct);
+            {
+                var call = calls.GetValueOrDefault(result.CallId);
+                await gate.ScanToolResultAsync(call?.Name ?? result.CallId, result.Result?.ToString() ?? "",
+                    scan with { CallId = result.CallId, ToolInput = call?.Arguments }, ct);
+            }
         }
         else if (last.Role == ChatRole.User)
         {

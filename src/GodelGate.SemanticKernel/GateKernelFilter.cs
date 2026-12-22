@@ -24,13 +24,14 @@ public sealed class GateKernelFilter(GateClient gate, string framework = "semant
     {
         // A prompt function is the model call itself; only plugin functions are tool calls.
         var isPrompt = string.IsNullOrEmpty(context.Function.PluginName);
+        var arguments = context.Arguments.ToDictionary(x => x.Key, x => x.Value?.ToString());
         if (!isPrompt)
-            await gate.ScanToolCallAsync(context.Function.Name, context.Arguments.ToDictionary(x => x.Key, x => x.Value?.ToString()), Metadata, context.CancellationToken);
+            await gate.ScanToolCallAsync(context.Function.Name, arguments, Metadata, context.CancellationToken);
         await next(context);
         var output = context.Result.ValueType is null ? null : context.Result.ToString();
         if (string.IsNullOrEmpty(output)) return;
         if (isPrompt) await gate.ScanResponseAsync(output, Metadata, context.CancellationToken);
-        else await gate.ScanToolResultAsync(context.Function.Name, output, Metadata, context.CancellationToken);
+        else await gate.ScanToolResultAsync(context.Function.Name, output, Metadata with { ToolInput = arguments }, context.CancellationToken);
     }
 }
 

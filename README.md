@@ -33,13 +33,18 @@ var scan = new ScanOptions { Framework = "custom", SessionId = "conversation-123
 await gate.ScanPromptAsync("Check the service status", scan);
 await gate.ScanToolCallAsync("get_service_status", new { service = "orders" }, scan);
 // Execute the tool only after the preflight returns.
-await gate.ScanToolResultAsync("get_service_status", "healthy", scan);
+await gate.ScanToolResultAsync("get_service_status", "healthy", scan with { ToolInput = new { service = "orders" } });
 await gate.ScanResponseAsync("The service is healthy", scan);
 // Only now deliver the response.
 ```
 
 `Enforce` throws `GateBlockedException` on a block. `BeforeDelivery` waits and returns the decision
 without throwing. Both make response/result events `pre`, matching Gate's enforcement contract.
+
+`ToolInput` gives a result its call's arguments. The Console uses them to name the record the result
+came from (a GitHub issue, a Jira ticket) in the Data Authority Graph and the event drawer. Only the
+top-level string and number arguments are sent. The chat client, Semantic Kernel and AutoGen
+integrations pass them for you.
 Without either option, response/result scans are audit events; `Wait` waits for classification
 but does not claim delivery can still be prevented. Prompt, tool, shell, file, and web scans wait
 by default. Explicit enforcement overrides audit mode.

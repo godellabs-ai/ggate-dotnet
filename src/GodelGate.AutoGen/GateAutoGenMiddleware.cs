@@ -67,7 +67,8 @@ public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "a
     private async Task ScanToolResultsAsync(ToolCallResultMessage results, CancellationToken ct)
     {
         foreach (var call in results.ToolCalls)
-            await gate.ScanToolResultAsync(call.FunctionName, call.Result ?? "", Metadata with { CallId = call.ToolCallId }, ct);
+            await gate.ScanToolResultAsync(call.FunctionName, call.Result ?? "",
+                Metadata with { CallId = call.ToolCallId, ToolInput = call.FunctionArguments }, ct);
     }
 
     private async Task ScanToolCallsAsync(IMessage reply, CancellationToken ct)
