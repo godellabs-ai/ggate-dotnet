@@ -8,8 +8,9 @@ namespace GodelGate.AutoGen;
 /// Scans each reply of an AutoGen agent: the newest user turn or tool result before the agent runs, and
 /// tool calls and the answer before they leave it. A block throws GateBlockedException, so the model or
 /// tool is not called. Register it before FunctionCallMiddleware so tool calls are scanned before they run.
+/// AutoGen does not tell a middleware which model its agent calls: pass it as <c>model</c>.
 /// </summary>
-public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "autogen", string? provider = null) : IStreamingMiddleware
+public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "autogen", string? provider = null, string? model = null) : IStreamingMiddleware
 {
     public string? Name => "GodelGate";
 
@@ -21,7 +22,7 @@ public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "a
         var reply = await agent.GenerateReplyAsync(context.Messages, context.Options, cancellationToken);
         await ScanToolCallsAsync(reply, cancellationToken);
         var text = AnswerText(reply);
-        if (text.Length > 0) await gate.ScanResponseAsync(text, Metadata, cancellationToken);
+        if (text.Length > 0) await gate.ScanResponseAsync(text, Metadata with { Model = model }, cancellationToken);
         return reply;
     }
 
@@ -38,7 +39,7 @@ public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "a
             await ScanToolCallsAsync(update, cancellationToken);
             yield return update;
         }
-        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), Metadata, cancellationToken);
+        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), Metadata with { Model = model }, cancellationToken);
     }
 
     /// <summary>Scan what this call adds to the conversation. The history is resent on every call: only its
@@ -61,7 +62,7 @@ public sealed class GateAutoGenMiddleware(GateClient gate, string framework = "a
         var attachments = Attachments(last).ToList();
         var text = PromptText(last);
         if (text.Length > 0 || attachments.Count > 0)
-            await gate.ScanPromptAsync(text, Metadata with { Attachments = attachments }, ct);
+            await gate.ScanPromptAsync(text, Metadata with { Model = model, Attachments = attachments }, ct);
     }
 
     private async Task ScanToolResultsAsync(ToolCallResultMessage results, CancellationToken ct)
@@ -103,6 +104,6 @@ public static class GateAutoGenExtensions
 {
     /// <summary>Scan an agent's replies. Add this before RegisterMiddleware(functionCallMiddleware).</summary>
     public static MiddlewareStreamingAgent<TAgent> RegisterGodelGate<TAgent>(this TAgent agent, GateClient gate,
-        string framework = "autogen", string? provider = null) where TAgent : IStreamingAgent =>
-        agent.RegisterStreamingMiddleware(new GateAutoGenMiddleware(gate, framework, provider));
+        string framework = "autogen", string? provider = null, string? model = null) where TAgent : IStreamingAgent =>
+        agent.RegisterStreamingMiddleware(new GateAutoGenMiddleware(gate, framework, provider, model));
 }
