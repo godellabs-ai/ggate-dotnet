@@ -265,6 +265,7 @@ public sealed class GateTests
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
+            Calls.Add(messages.Count());
             foreach (var word in reply.Split(' ')) { await Task.Yield(); yield return new ChatResponseUpdate(ChatRole.Assistant, word + " ") { ModelId = answeredBy }; }
         }
         public object? GetService(Type serviceType, object? serviceKey = null) =>
@@ -440,6 +441,124 @@ public sealed class GateTests
         var result = handler.Events.Single(ev => Surface(ev) == "tool_result");
         Assert.Equal("{\"q\":\"x\"}", result["payload"]!["input"]!.ToJsonString());
         await Assert.ThrowsAsync<GateBlockedException>(() => kernel.InvokePromptAsync("DENY this"));
+    }
+
+    [Fact]
+    public async Task KernelScansAStreamedAnswerWhenTheStreamEnds()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options, http);
+        var builder = Kernel.CreateBuilder().AddGodelGate(gate);
+        builder.Services.AddSingleton<IChatCompletionService>(new EchoChat("streamed model answer", "a", "a-dated").AsChatCompletionService());
+        var kernel = builder.Build();
+        using var session = GateSession.Begin("sk-stream");
+        var chunks = new List<string>();
+        await foreach (var chunk in kernel.InvokePromptStreamingAsync("hello there"))
+        {
+            // Each chunk reaches the caller before the answer is scanned.
+            Assert.Equal(["prompt"], handler.Events.Select(Surface));
+            chunks.Add(chunk.ToString());
+        }
+        Assert.Equal(["streamed ", "model ", "answer "], chunks);
+        Assert.Equal([("prompt", "hello there", "a"), ("response", "streamed model answer ", "a-dated")],
+            handler.Events.Select(ev => (Surface(ev), Text(ev), Model(ev))));
+        Assert.All(handler.Events, ev => Assert.Equal("sk-stream", Session(ev)));
+    }
+
+    [Fact]
+    public async Task KernelStreamKeepsTheTypeTheCallerAsksFor()
+    {
+        async Task Check<T>(string? model, bool chatClient = false, string answeredBy = "a-dated")
+        {
+            using var handler = new Handler();
+            using var http = new HttpClient(handler);
+            await using var gate = new GateClient(Options, http);
+            var builder = Kernel.CreateBuilder().AddGodelGate(gate);
+            var inner = new EchoChat("streamed answer", "a", answeredBy);
+            if (chatClient) builder.Services.AddSingleton<IChatClient>(inner);
+            else builder.Services.AddSingleton<IChatCompletionService>(inner.AsChatCompletionService());
+            var count = 0;
+            await foreach (var chunk in builder.Build().InvokePromptStreamingAsync<T>("hello")) count++;
+            Assert.Equal(2, count);
+            Assert.Equal([("prompt", "hello", "a"), ("response", "streamed answer ", model)],
+                handler.Events.Select(ev => (Surface(ev), Text(ev), Model(ev))));
+        }
+        await Check<StreamingKernelContent>("a-dated");
+        await Check<StreamingChatMessageContent>("a-dated");
+        await Check<ChatResponseUpdate>("a-dated");
+        // These chunks do not name their model: the answer carries the one that was called.
+        await Check<string>("a");
+        await Check<byte[]>("a");
+        await Check<StreamingKernelContent>("a", answeredBy: "");
+        await Check<StreamingKernelContent>("a-dated", chatClient: true);
+        await Check<ChatResponseUpdate>("a-dated", chatClient: true);
+        await Check<string>("a", chatClient: true);
+        await Check<IList<AIContent>>("a", chatClient: true);
+    }
+
+    [Fact]
+    public async Task KernelStreamBlocksThePromptBeforeTheModelCallAndTheAnswerAtItsEnd()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options, http);
+        var inner = new EchoChat("DENY this answer");
+        var builder = Kernel.CreateBuilder().AddGodelGate(gate);
+        builder.Services.AddSingleton<IChatCompletionService>(inner.AsChatCompletionService());
+        var kernel = builder.Build();
+        var chunks = new List<string>();
+        async Task Stream(string prompt) { await foreach (var chunk in kernel.InvokePromptStreamingAsync<string>(prompt)) chunks.Add(chunk); }
+        await Assert.ThrowsAsync<GateBlockedException>(() => Stream("DENY this"));
+        Assert.Empty(inner.Calls);
+        Assert.Empty(chunks);
+        Assert.Equal(["prompt"], handler.Events.Select(Surface));
+        await Assert.ThrowsAsync<GateBlockedException>(() => Stream("hello"));
+        Assert.Single(inner.Calls);
+        Assert.Equal(["DENY ", "this ", "answer "], chunks);
+        Assert.Equal(["prompt", "prompt", "response"], handler.Events.Select(Surface));
+    }
+
+    [Fact]
+    public async Task KernelScansAStreamedPluginResultAndBlocksItsCall()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options, http);
+        var kernel = Kernel.CreateBuilder().AddGodelGate(gate).Build();
+        var runs = 0;
+        async IAsyncEnumerable<string> Pages(string q)
+        {
+            runs++;
+            foreach (var page in new[] { "ran ", q }) { await Task.Yield(); yield return page; }
+        }
+        kernel.Plugins.AddFromFunctions("web", [
+            kernel.CreateFunctionFromMethod((string q) => { runs++; return "ran " + q; }, "search"),
+            kernel.CreateFunctionFromMethod(Pages, "pages"),
+            kernel.CreateFunctionFromMethod(() => new object(), "opaque")]);
+        async Task<int> Stream<T>(string function, string q)
+        {
+            var count = 0;
+            await foreach (var _ in kernel.InvokeStreamingAsync<T>(kernel.Plugins["web"][function], new() { ["q"] = q })) count++;
+            return count;
+        }
+        // The Kernel streams a plain return value as one chunk, and a method's own stream as it comes.
+        Assert.Equal(1, await Stream<StreamingKernelContent>("search", "x"));
+        Assert.Equal(1, await Stream<string>("search", "x"));
+        Assert.Equal(2, await Stream<string>("pages", "x"));
+        Assert.Equal(["mcp_tool", "tool_result", "mcp_tool", "tool_result", "mcp_tool", "tool_result"], handler.Events.Select(Surface));
+        Assert.All(handler.Events, ev => Assert.Null(Model(ev)));
+        Assert.All(handler.Events.Where(ev => Surface(ev) == "tool_result"), ev => {
+            Assert.Equal("ran x", ev["payload"]!["output"]!.GetValue<string>());
+            Assert.Equal("{\"q\":\"x\"}", ev["payload"]!["input"]!.ToJsonString());
+        });
+        // A chunk that prints only its type name has no text to scan.
+        Assert.Equal(1, await Stream<object>("opaque", "x"));
+        Assert.Equal("mcp_tool", Surface(handler.Events[^1]));
+        runs = 0;
+        await Assert.ThrowsAsync<GateBlockedException>(() => Stream<string>("pages", "DENY"));
+        Assert.Equal(0, runs);
+        Assert.Equal("mcp_tool", Surface(handler.Events[^1]));
     }
 
     private sealed class LastServiceSelector : IAIServiceSelector
