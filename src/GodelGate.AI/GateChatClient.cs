@@ -20,7 +20,7 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
         var response = await base.GetResponseAsync(history, options, cancellationToken);
         await ScanToolCallsAsync(response.Messages.SelectMany(m => m.Contents), scan, cancellationToken);
         if (response.Text.Length > 0)
-            await gate.ScanResponseAsync(response.Text, scan with { Model = response.ModelId ?? CalledModel(options) }, cancellationToken);
+            await gate.ScanResponseAsync(response.Text, scan with { Model = AnswerModel(response.ModelId, options) }, cancellationToken);
         return response;
     }
 
@@ -37,11 +37,12 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
         await foreach (var update in base.GetStreamingResponseAsync(history, options, cancellationToken))
         {
             answer.Append(update.Text);
-            model ??= update.ModelId;
+            // A first chunk without text, such as Azure OpenAI's, may name an empty model.
+            if (string.IsNullOrEmpty(model)) model = update.ModelId;
             await ScanToolCallsAsync(update.Contents, scan, cancellationToken);
             yield return update;
         }
-        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), scan with { Model = model ?? CalledModel(options) }, cancellationToken);
+        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), scan with { Model = AnswerModel(model, options) }, cancellationToken);
     }
 
     private ScanOptions Metadata(ChatOptions? options) => new() {
@@ -51,6 +52,9 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
     /// <summary>The model a call goes to: the one it names, else the one its client was created for.</summary>
     private string? CalledModel(ChatOptions? options) =>
         options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
+
+    /// <summary>The model an answer names, else the one the call went to.</summary>
+    private string? AnswerModel(string? named, ChatOptions? options) => string.IsNullOrEmpty(named) ? CalledModel(options) : named;
 
     /// <summary>Scan what this call adds to the conversation. A chat history is resent on every call: only
     /// its newest user message is this turn's prompt, or the tool results of a later step.</summary>
