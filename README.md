@@ -154,6 +154,15 @@ Reference `src/GodelGate.SemanticKernel/GodelGate.SemanticKernel.csproj`, then
 `builder.AddGodelGate(gate)` on the `IKernelBuilder`. Filters cover calls through the `Kernel`. A direct
 `IChatCompletionService` call bypasses them; wrap its `IChatClient` with `GodelGate.AI` instead.
 
+A streamed answer or plugin result (`InvokePromptStreamingAsync`, `InvokeStreamingAsync`) is scanned when the
+stream ends and cannot be recalled. Prompts and plugin calls are still scanned before they run. Gate cannot read
+the text of two kinds of stream, so it does not scan them:
+
+- An answer streamed as a provider's own chunk type, such as OpenAI's `StreamingChatCompletionUpdate`. Ask for
+  `StreamingKernelContent` or `string` instead.
+- The stream a plugin function itself returns, such as `IAsyncEnumerable<string>`, unless you call it with
+  `InvokeStreamingAsync<string>`, naming the same element type.
+
 ## Microsoft 365 Agents
 
 Reference `src/GodelGate.Microsoft365/GodelGate.Microsoft365.csproj`, then register:
