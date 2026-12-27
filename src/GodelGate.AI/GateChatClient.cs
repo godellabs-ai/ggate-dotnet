@@ -16,11 +16,11 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
     {
         var history = messages as IList<ChatMessage> ?? messages.ToList();
         var scan = Metadata(options);
-        await ScanTurnAsync(history, scan, cancellationToken);
+        await ScanTurnAsync(history, options, scan, cancellationToken);
         var response = await base.GetResponseAsync(history, options, cancellationToken);
         await ScanToolCallsAsync(response.Messages.SelectMany(m => m.Contents), scan, cancellationToken);
         if (response.Text.Length > 0)
-            await gate.ScanResponseAsync(response.Text, scan with { Model = response.ModelId ?? scan.Model }, cancellationToken);
+            await gate.ScanResponseAsync(response.Text, scan with { Model = response.ModelId ?? CalledModel(options) }, cancellationToken);
         return response;
     }
 
@@ -31,24 +31,30 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
     {
         var history = messages as IList<ChatMessage> ?? messages.ToList();
         var scan = Metadata(options);
-        await ScanTurnAsync(history, scan, cancellationToken);
+        await ScanTurnAsync(history, options, scan, cancellationToken);
         var answer = new StringBuilder();
+        string? model = null;
         await foreach (var update in base.GetStreamingResponseAsync(history, options, cancellationToken))
         {
             answer.Append(update.Text);
+            model ??= update.ModelId;
             await ScanToolCallsAsync(update.Contents, scan, cancellationToken);
             yield return update;
         }
-        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), scan, cancellationToken);
+        if (answer.Length > 0) await gate.ScanResponseAsync(answer.ToString(), scan with { Model = model ?? CalledModel(options) }, cancellationToken);
     }
 
     private ScanOptions Metadata(ChatOptions? options) => new() {
         Framework = framework, Provider = provider, Model = options?.ModelId, SessionId = options?.ConversationId,
         ConversationId = options?.ConversationId, Enforce = gate.Options.Mode == ScanMode.Sync };
 
+    /// <summary>The model a call goes to: the one it names, else the one its client was created for.</summary>
+    private string? CalledModel(ChatOptions? options) =>
+        options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
+
     /// <summary>Scan what this call adds to the conversation. A chat history is resent on every call: only
     /// its newest user message is this turn's prompt, or the tool results of a later step.</summary>
-    private async Task ScanTurnAsync(IList<ChatMessage> history, ScanOptions scan, CancellationToken ct)
+    private async Task ScanTurnAsync(IList<ChatMessage> history, ChatOptions? options, ScanOptions scan, CancellationToken ct)
     {
         var last = history.LastOrDefault(m => m.Role != ChatRole.System);
         if (last is null) return;
@@ -69,7 +75,7 @@ public sealed class GateChatClient(IChatClient inner, GateClient gate, string fr
         {
             var attachments = Attachments(last).ToList();
             if (last.Text.Length > 0 || attachments.Count > 0)
-                await gate.ScanPromptAsync(last.Text, scan with { Attachments = attachments }, ct);
+                await gate.ScanPromptAsync(last.Text, scan with { Model = CalledModel(options), Attachments = attachments }, ct);
         }
     }
 

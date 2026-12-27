@@ -10,6 +10,7 @@ using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
+using Microsoft.SemanticKernel.Services;
 using Microsoft.Agents.Builder;
 using Microsoft.Agents.Core.Models;
 using Xunit;
@@ -253,20 +254,21 @@ public sealed class GateTests
         Assert.All(handler.Events, e => Assert.Equal("m365:msteams:tenant-1:conversation-1", e["session"]!["session_id"]!.GetValue<string>()));
     }
 
-    private sealed class EchoChat(string reply) : IChatClient
+    private sealed class EchoChat(string reply, string? model = null, string? answeredBy = null) : IChatClient
     {
         public List<int> Calls { get; } = [];
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
         {
             Calls.Add(messages.Count());
-            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, reply)));
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, reply)) { ModelId = answeredBy });
         }
         public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            foreach (var word in reply.Split(' ')) { await Task.Yield(); yield return new ChatResponseUpdate(ChatRole.Assistant, word + " "); }
+            foreach (var word in reply.Split(' ')) { await Task.Yield(); yield return new ChatResponseUpdate(ChatRole.Assistant, word + " ") { ModelId = answeredBy }; }
         }
-        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            serviceType == typeof(ChatClientMetadata) ? new ChatClientMetadata("test", null, model) : null;
         public void Dispose() { }
     }
 
@@ -292,6 +294,7 @@ public sealed class GateTests
     private static string Text(JsonObject ev) => ev["payload"]!["text"]?.GetValue<string>() ?? "";
     private static string Surface(JsonObject ev) => ev["payload"]!["surface"]!.GetValue<string>();
     private static string Session(JsonObject ev) => ev["session"]!["session_id"]!.GetValue<string>();
+    private static string? Model(JsonObject ev) => ev["source"]!["model"]?.GetValue<string>();
 
     [Fact]
     public async Task ChatClientRecordsOnlyTheNewTurnInOneSession()
@@ -362,6 +365,31 @@ public sealed class GateTests
     }
 
     [Fact]
+    public async Task ChatClientPromptAndAnswerNameTheModelSetOnTheClientOrTheCall()
+    {
+        async Task<(string? Prompt, string? Answer)> Models(EchoChat inner, ChatOptions? options, bool streamed)
+        {
+            using var handler = new Handler();
+            using var http = new HttpClient(handler);
+            await using var gate = new GateClient(Options, http);
+            using var chat = inner.AsBuilder().UseGodelGate(gate).Build();
+            ChatMessage[] messages = [new(ChatRole.User, "hello")];
+            if (streamed) await foreach (var _ in chat.GetStreamingResponseAsync(messages, options)) { }
+            else await chat.GetResponseAsync(messages, options);
+            Assert.Equal(["prompt", "response"], handler.Events.Select(Surface));
+            return (Model(handler.Events[0]), Model(handler.Events[1]));
+        }
+        foreach (var streamed in new[] { false, true })
+        {
+            Assert.Equal(("on-client", "on-client"), await Models(new("hi", "on-client"), null, streamed));
+            Assert.Equal(("on-call", "on-call"), await Models(new("hi", "on-client"), new() { ModelId = "on-call" }, streamed));
+            // An answer keeps the name the provider gives, such as a dated version.
+            Assert.Equal(("on-client", "on-client-dated"), await Models(new("hi", "on-client", "on-client-dated"), null, streamed));
+            Assert.Equal((null, null), await Models(new("hi"), null, streamed));
+        }
+    }
+
+    [Fact]
     public async Task ChatClientBlockStopsTheModelCall()
     {
         using var handler = new Handler();
@@ -412,6 +440,74 @@ public sealed class GateTests
         var result = handler.Events.Single(ev => Surface(ev) == "tool_result");
         Assert.Equal("{\"q\":\"x\"}", result["payload"]!["input"]!.ToJsonString());
         await Assert.ThrowsAsync<GateBlockedException>(() => kernel.InvokePromptAsync("DENY this"));
+    }
+
+    private sealed class LastServiceSelector : IAIServiceSelector
+    {
+        public int Calls;
+        public bool TrySelectAIService<T>(Kernel kernel, KernelFunction function, KernelArguments arguments,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out T? service, out PromptExecutionSettings? serviceSettings) where T : class, IAIService
+        {
+            Calls++;
+            serviceSettings = null;
+            return (service = kernel.GetAllServices<T>().LastOrDefault()) is not null;
+        }
+    }
+
+    [Fact]
+    public async Task KernelPromptAndAnswerNameTheModelTheKernelPicksAndToolsNameNone()
+    {
+        async Task<(string, string?)[]> Models(Action<IServiceCollection> register, PromptExecutionSettings? settings = null)
+        {
+            using var handler = new Handler();
+            using var http = new HttpClient(handler);
+            await using var gate = new GateClient(Options, http);
+            var builder = Kernel.CreateBuilder().AddGodelGate(gate);
+            register(builder.Services);
+            var kernel = builder.Build();
+            await kernel.InvokePromptAsync("hello", new KernelArguments(settings ?? new PromptExecutionSettings()));
+            kernel.Plugins.AddFromFunctions("web", [kernel.CreateFunctionFromMethod((string q) => "ran " + q, "search")]);
+            await kernel.InvokeAsync(kernel.Plugins["web"]["search"], new() { ["q"] = "x" });
+            Assert.Equal(["prompt", "response", "mcp_tool", "tool_result"], handler.Events.Select(Surface));
+            Assert.All(handler.Events.Skip(2), ev => Assert.Null(Model(ev)));
+            return [.. handler.Events.Take(2).Select(ev => (Surface(ev), Model(ev)))];
+        }
+        void Chat(IServiceCollection services, string? model, string? answeredBy = null) =>
+            services.AddSingleton<IChatCompletionService>(new EchoChat("hi", model, answeredBy).AsChatCompletionService());
+
+        Assert.Equal([("prompt", "a"), ("response", "a")], await Models(services => Chat(services, "a")));
+        Assert.Equal([("prompt", "a"), ("response", "a-dated")], await Models(services => Chat(services, "a", "a-dated")));
+        // With several services, the prompt's settings pick one.
+        Assert.Equal([("prompt", "a"), ("response", "a")],
+            await Models(services => { Chat(services, "a"); Chat(services, "b"); }, new() { ModelId = "a" }));
+        Assert.Equal([("prompt", null), ("response", null)], await Models(services => Chat(services, null)));
+        // A Kernel may call an IChatClient without a chat completion service.
+        Assert.Equal([("prompt", "c"), ("response", "c")], await Models(services => services.AddSingleton<IChatClient>(new EchoChat("hi", "c"))));
+        Assert.Equal([("prompt", null), ("response", "d-dated")], await Models(services => {
+            services.AddSingleton<IChatClient>(new EchoChat("hi", "c"));
+            services.AddSingleton<IChatClient>(new EchoChat("hi", "d", "d-dated"));
+        }));
+        // An application's own selector is asked once, by the Kernel.
+        var selector = new LastServiceSelector();
+        Assert.Equal([("prompt", null), ("response", "a-dated")],
+            await Models(services => { Chat(services, "a", "a-dated"); services.AddSingleton<IAIServiceSelector>(selector); }));
+        Assert.Equal(1, selector.Calls);
+    }
+
+    [Fact]
+    public async Task AutoGenPromptAndAnswerCarryTheDeclaredModelAndToolsNone()
+    {
+        using var handler = new Handler();
+        using var http = new HttpClient(handler);
+        await using var gate = new GateClient(Options, http);
+        IMessage[] prompt = [new TextMessage(Role.User, "hello")];
+        var agent = new FakeAgent(new TextMessage(Role.Assistant, "hi", "fake")).RegisterGodelGate(gate, model: "declared");
+        await agent.GenerateReplyAsync(prompt);
+        await foreach (var _ in agent.GenerateStreamingReplyAsync(prompt)) { }
+        Assert.Equal(["prompt", "response", "prompt", "response"], handler.Events.Select(Surface));
+        Assert.All(handler.Events, ev => Assert.Equal("declared", Model(ev)));
+        await new FakeAgent(new ToolCallMessage([new ToolCall("search", "{}")], "fake")).RegisterGodelGate(gate, model: "declared").GenerateReplyAsync(prompt);
+        Assert.Equal(("mcp_tool", null), (Surface(handler.Events[^1]), Model(handler.Events[^1])));
     }
 
     [Fact]

@@ -142,9 +142,10 @@ message connector and before any `FunctionCallMiddleware`, so tool calls are sca
 ```csharp
 var agent = new OpenAIChatAgent(client, "assistant", "You are helpful.")
     .RegisterMessageConnector()
-    .RegisterGodelGate(gate);
+    .RegisterGodelGate(gate, model: "gpt-4o");
 ```
 
+`model` is the name the Console shows. AutoGen does not tell a middleware which model its agent calls.
 Register every agent in a group chat. Streamed text is scanned when the stream ends and cannot be recalled.
 
 ## Semantic Kernel
