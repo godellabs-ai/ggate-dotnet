@@ -365,6 +365,17 @@ public sealed class GateTests
         Assert.Equal("streamed text", Text(handler.Events[1]).Trim());
     }
 
+    /// <summary>Azure OpenAI's first streamed chunk has no text and names an empty model.</summary>
+    private sealed class EmptyFirstChunk(IChatClient inner) : DelegatingChatClient(inner)
+    {
+        public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate { ModelId = "" };
+            await foreach (var update in base.GetStreamingResponseAsync(messages, options, cancellationToken)) yield return update;
+        }
+    }
+
     [Fact]
     public async Task ChatClientPromptAndAnswerNameTheModelSetOnTheClientOrTheCall()
     {
@@ -373,7 +384,7 @@ public sealed class GateTests
             using var handler = new Handler();
             using var http = new HttpClient(handler);
             await using var gate = new GateClient(Options, http);
-            using var chat = inner.AsBuilder().UseGodelGate(gate).Build();
+            using var chat = inner.AsBuilder().UseGodelGate(gate).Use(client => new EmptyFirstChunk(client)).Build();
             ChatMessage[] messages = [new(ChatRole.User, "hello")];
             if (streamed) await foreach (var _ in chat.GetStreamingResponseAsync(messages, options)) { }
             else await chat.GetResponseAsync(messages, options);
@@ -387,6 +398,8 @@ public sealed class GateTests
             // An answer keeps the name the provider gives, such as a dated version.
             Assert.Equal(("on-client", "on-client-dated"), await Models(new("hi", "on-client", "on-client-dated"), null, streamed));
             Assert.Equal((null, null), await Models(new("hi"), null, streamed));
+            // An empty name is no name.
+            Assert.Equal(("on-client", "on-client"), await Models(new("hi", "on-client", ""), null, streamed));
         }
     }
 
