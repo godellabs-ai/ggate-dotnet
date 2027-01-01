@@ -84,8 +84,6 @@ public sealed class GateClient : IAsyncDisposable
             ["attachments"] = Wire.Node(options?.Attachments), ["thinking"] = options?.Thinking,
             ["stop_reason"] = options?.StopReason, ["usage"] = Wire.Node(options?.Usage), ["duration_ms"] = options?.DurationMs }, text, true, options, cancellationToken);
 
-    /// <summary>Scan a tool call before it runs. <paramref name="input"/> is the call's arguments, as an object or its JSON
-    /// text: the Console finds the packages a call adds by the names of its arguments.</summary>
     public Task<Decision> ScanToolCallAsync(string tool, object? input, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
         ScanAsync(new JsonObject { ["surface"] = "mcp_tool", ["tool"] = tool,
             ["server"] = options?.Server ?? options?.Framework ?? "generic", ["service"] = options?.Service,

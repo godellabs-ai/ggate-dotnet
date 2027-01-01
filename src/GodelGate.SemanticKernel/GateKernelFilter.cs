@@ -1,8 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.SemanticKernel;
@@ -18,12 +16,8 @@ namespace GodelGate.SemanticKernel;
 /// GateBlockedException, so the model or plugin is not called. Calling IChatCompletionService directly
 /// bypasses Kernel filters: wrap that service's IChatClient with GodelGate.AI instead.
 /// </summary>
-public sealed class GateKernelFilter(GateClient gate, string framework = "semantic-kernel")
-    : IPromptRenderFilter, IFunctionInvocationFilter, IAutoFunctionInvocationFilter
+public sealed class GateKernelFilter(GateClient gate, string framework = "semantic-kernel") : IPromptRenderFilter, IFunctionInvocationFilter
 {
-    // What Gate tells the agent about the function a model called, while the Kernel runs that function.
-    private readonly AsyncLocal<List<string>?> _notices = new();
-
     private ScanOptions Metadata => new() { Framework = framework, Enforce = gate.Options.Mode == ScanMode.Sync };
 
     public async Task OnPromptRenderAsync(PromptRenderContext context, Func<PromptRenderContext, Task> next)
@@ -35,38 +29,15 @@ public sealed class GateKernelFilter(GateClient gate, string framework = "semant
                 Metadata with { Model = CalledModel(context.Kernel, context.Function, context.Arguments) }, context.CancellationToken);
     }
 
-    /// <summary>The Kernel calls this for the functions a model calls, around their invocation: the one place where a result
-    /// is known to go to the model, and not to application code that expects the function's own type.</summary>
-    public async Task OnAutoFunctionInvocationAsync(AutoFunctionInvocationContext context, Func<AutoFunctionInvocationContext, Task> next)
-    {
-        var notices = _notices.Value = [];
-        await next(context);
-        // The model reads an image as an image: there is no text to add to.
-        if (notices.Count == 0 || context.Result.GetValue<object>() is ImageContent) return;
-        context.Result = new FunctionResult(context.Result,
-            string.Join("\n\n", notices.Distinct().Prepend(ModelText(context.Result)).Where(part => part.Length > 0)));
-    }
-
-    /// <summary>A result as the text the Kernel gives the model.</summary>
-    private static string ModelText(FunctionResult result) => result.GetValue<object>() switch {
-        null => "",
-        string or ChatMessageContent => result.ToString(),
-        var value => JsonSerializer.Serialize(value, ModelJson) };
-
-    private static readonly JsonSerializerOptions ModelJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
     /// <summary>A prompt function is the model call itself; only plugin functions are tool calls.</summary>
     private static bool IsPrompt(FunctionInvocationContext context) => string.IsNullOrEmpty(context.Function.PluginName);
 
     public async Task OnFunctionInvocationAsync(FunctionInvocationContext context, Func<FunctionInvocationContext, Task> next)
     {
         var isPrompt = IsPrompt(context);
-        var arguments = context.Arguments.ToDictionary(x => x.Key, x => Argument(x.Value));
-        // Functions this one calls itself return to it, not to the model.
-        var notices = _notices.Value;
-        _notices.Value = null;
+        var arguments = context.Arguments.ToDictionary(x => x.Key, x => x.Value?.ToString());
         if (!isPrompt)
-            Keep(await gate.ScanToolCallAsync(context.Function.Name, arguments, Metadata, context.CancellationToken), notices);
+            await gate.ScanToolCallAsync(context.Function.Name, arguments, Metadata, context.CancellationToken);
         await next(context);
         if (context.IsStreaming && ScannedStream(context, arguments) is { } stream)
         {
@@ -74,36 +45,20 @@ public sealed class GateKernelFilter(GateClient gate, string framework = "semant
             return;
         }
         var output = context.Result.ValueType is null ? null : context.Result.ToString();
-        Keep(await ScanOutputAsync(context, arguments, output, isPrompt ? AnswerModel(context) : null, context.CancellationToken), notices);
+        await ScanOutputAsync(context, arguments, output, isPrompt ? AnswerModel(context) : null, context.CancellationToken);
     }
 
-    private static void Keep(Decision? decision, List<string>? notices)
-    {
-        if (decision is { Verdict: "warn", AgentNotice: { } notice }) notices?.Add(notice);
-    }
-
-    /// <summary>An argument as its text. A list of texts, such as the words of a command, stays a list; the Kernel passes
-    /// on one that a model wrote as its JSON text.</summary>
-    private static object? Argument(object? value)
-    {
-        if (value is ICollection<string>) return value;
-        var text = value?.ToString();
-        if (text?.StartsWith('[') != true) return text;
-        try { return JsonSerializer.Deserialize<string[]>(text); }
-        catch (JsonException) { return text; }
-    }
-
-    private async Task<Decision?> ScanOutputAsync(FunctionInvocationContext context, Dictionary<string, object?> arguments, string? output,
+    private async Task ScanOutputAsync(FunctionInvocationContext context, Dictionary<string, string?> arguments, string? output,
         string? model, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(output)) return null;
-        return IsPrompt(context) ? await gate.ScanResponseAsync(output, Metadata with { Model = model }, ct)
-            : await gate.ScanToolResultAsync(context.Function.Name, output, Metadata with { ToolInput = arguments }, ct);
+        if (string.IsNullOrEmpty(output)) return;
+        if (IsPrompt(context)) await gate.ScanResponseAsync(output, Metadata with { Model = model }, ct);
+        else await gate.ScanToolResultAsync(context.Function.Name, output, Metadata with { ToolInput = arguments }, ct);
     }
 
     /// <summary>A streamed call returns before the function runs: its result is the stream, with no text yet. The Kernel
     /// reads that stream as the chunk type its caller asked for, known only at run time, so the scanned one keeps it.</summary>
-    private object? ScannedStream(FunctionInvocationContext context, Dictionary<string, object?> arguments)
+    private object? ScannedStream(FunctionInvocationContext context, Dictionary<string, string?> arguments)
     {
         var stream = context.Result.GetValue<object>();
         var chunk = stream?.GetType().GetInterfaces()
@@ -117,7 +72,7 @@ public sealed class GateKernelFilter(GateClient gate, string framework = "semant
     /// <summary>Chunks reach the caller as they arrive, so a verdict on the whole text stops what follows
     /// but cannot recall them.</summary>
     private async IAsyncEnumerable<T> ScanStreamAsync<T>(IAsyncEnumerable<T> stream, FunctionInvocationContext context,
-        Dictionary<string, object?> arguments, [EnumeratorCancellation] CancellationToken ct)
+        Dictionary<string, string?> arguments, [EnumeratorCancellation] CancellationToken ct)
     {
         var isPrompt = IsPrompt(context);
         var output = new StringBuilder();
@@ -169,7 +124,6 @@ public static class GateKernelExtensions
         var filter = new GateKernelFilter(gate, framework);
         builder.Services.AddSingleton<IPromptRenderFilter>(filter);
         builder.Services.AddSingleton<IFunctionInvocationFilter>(filter);
-        builder.Services.AddSingleton<IAutoFunctionInvocationFilter>(filter);
         return builder;
     }
 }
