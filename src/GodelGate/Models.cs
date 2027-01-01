@@ -211,8 +211,8 @@ public sealed class Decision
     public string? ConsoleOutageAction => ReadOutageAction("console_outage_action");
     public string? ConsoleOutageFallback => ReadOutageAction("console_outage_fallback");
     public string? DetectionUrl => Raw["detection_url"]?.GetValue<string>();
-    /// <summary>What to tell the agent about a package or a downloaded file. Present only when that alone decided a warn
-    /// (the agent decides what to do) or a block (it asks the user). Consoles before 0.9.0 send none.</summary>
+    /// <summary>What to tell the agent about a file it downloaded. Present only when that alone decided a warn (the agent
+    /// decides what to do) or a block (it asks the user). Consoles before 0.9.0 send none.</summary>
     public string? AgentNotice => Raw["agent_notice"] is JsonValue value && value.TryGetValue<string>(out var notice) && notice.Length > 0
         ? notice : null;
     public JsonNode? Detection => Raw["detection"];

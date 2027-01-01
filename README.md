@@ -113,29 +113,12 @@ release; an outage with no lock still fails open. `GateClient.Contained` reports
 Set `CaptureFileText` (or `GGATE_CAPTURE_FILE_TEXT=1`) to send content for scanning.
 `Attachment.FromPathAsync` and `Attachment.FromBytes` cover files, images, audio, and video.
 
-## Package checks and downloaded files
+## Downloaded files
 
-Both checks need Gödel Gate Console 0.9.0 or later. Their policies are off until an administrator turns them
-on in the Console. An older Console ignores what the SDK sends for them and answers as before.
-
-### Packages
-
-The Console looks up the packages an agent installs or adds in a vulnerability database. It finds them in:
-
-- The command given to `ScanShellAsync`.
-- The `content` given to `ScanFileAsync` with the action `write` or `edit`, when the path is a dependency file,
-  a Dockerfile or similar.
-- The arguments given to `ScanToolCallAsync`. The command must be named `command`, `commands`, `cmd`, `script`
-  or `shell_command`. A written file must have its path in `path`, `file_path`, `filePath`, `filename`,
-  `file_name` or `file`, and its text in `content`, `contents`, `file_text`, `file_content` or `text`.
-- The output of an install command, when `ScanToolResultAsync` gets the call's arguments in `ToolInput`.
-
-Give `ScanToolCallAsync` the arguments themselves, as an object or its JSON text. The Console cannot find
-packages in a summary that has lost the argument names.
-
-### Downloaded files
-
-`ScanDownloadAsync` scans a file the agent downloaded for malware. Pass the file's path and the URL it came from:
+`ScanDownloadAsync` scans a file the agent downloaded for malware. This needs Gödel Gate Console 0.9.0 or later, and it
+is off until an administrator turns on its policy in the Console. An older Console records the same event without the
+scan. No integration does this by itself: call it where your application saves a download, with the file's path and the
+URL it came from:
 
 ```csharp
 await gate.ScanDownloadAsync("/tmp/tool.tar.gz", "https://example.com/tool.tar.gz", scan);
@@ -144,40 +127,19 @@ await gate.ScanDownloadAsync("/tmp/tool.tar.gz", "https://example.com/tool.tar.g
 
 For content that is not in a file, pass a `Stream` or a `byte[]`, then the file name and the URL.
 
-- The first 16 MiB are sent, also when `CaptureFileText` is off. The size and SHA-256 are those of the whole file.
+- The first 16 MiB are sent, also when `CaptureFileText` is off. The size and SHA-256 are those of the whole file. The
+  Console does not store the file.
 - `GGATE_REDACT=1` masks secrets in the URL and path. It does not change the file's content.
 - A download scan waits up to 30 seconds, or `GGATE_TIMEOUT_MS` if that is longer. Like other scans, it fails open.
 - A file that cannot be read is not scanned. The event is sent without it, a warning is written to
   `System.Diagnostics.Trace`, and a decision that allows it has `FailOpen` set.
 
-### What the agent is told
+`Decision.AgentNotice` is text for the agent. It is set only when the downloaded file alone decided the verdict:
 
-`Decision.AgentNotice` is text for the agent. It is set only when a package or a downloaded file alone decided the
-verdict:
-
-- `warn`: the action goes ahead and the agent decides what to do. Add the notice to the tool result the model reads.
-- `block`: do not carry out the action. The agent must ask the user. The notice is also the message of
-  `GateBlockedException`.
+- `warn`: nothing is stopped. Add the notice to what the model reads next, and the agent decides what to do.
+- `block`: do not use the file. The agent must ask the user. The notice is also the message of `GateBlockedException`.
 
 A policy set to Monitor gives the verdict `pass` and no notice.
-
-```csharp
-var decision = await gate.ScanToolCallAsync("run_command", new { command }, scan);
-var output = await RunCommandAsync(command);
-if (decision is { Verdict: "warn", AgentNotice: { } notice }) output += "\n\n" + notice;
-```
-
-In `Sync` mode the integrations add the notices of a warned call and of its result to that result:
-
-- Microsoft.Extensions.AI and AutoGen: in the messages sent to the model. Your own message objects are not changed.
-  Gate finds a call's notice by the call's message object, so the notice is lost if your application rebuilds that
-  object, for example from a database, before it sends the result.
-- Semantic Kernel: for functions the model calls and the Kernel invokes automatically. A result with a notice becomes
-  text, also for an `IAutoFunctionInvocationFilter` registered before `AddGodelGate`. An image result, and the result of
-  a function your own code invokes, stay as they are.
-- Microsoft 365 Agents: the middleware does not see tool calls. Read `AgentNotice` from your own scans.
-
-In `Audit` mode the integrations do not wait for the verdict, so they add nothing.
 
 ## Microsoft.Extensions.AI
 
