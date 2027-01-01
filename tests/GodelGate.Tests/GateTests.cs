@@ -79,12 +79,13 @@ public sealed class GateTests
                 JsonObject Reply(string id) => new() {
                     ["event_id"] = id, ["policy_resolved"] = true,
                     ["decision"] = new JsonObject { ["verdict"] = verdict, ["message"] = "policy", ["fail_open"] = false },
-                    ["model_status"] = new JsonObject { ["state"] = "partial" } };
+                    ["model_status"] = new JsonObject { ["state"] = "partial" }, ["agent_notice"] = "tell the agent" };
                 handler.PartialReply = id => new(status) { Content = JsonContent.Create(Reply(id)) };
                 var decision = await gate.ScanPromptAsync("test");
                 Assert.Equal(verdict, decision.Verdict);
                 Assert.Equal(verdict != "block", decision.FailOpen);
                 Assert.Equal("partial", decision.ModelStatus!["state"]!.GetValue<string>());
+                Assert.Equal("tell the agent", decision.AgentNotice);
                 if (verdict == "block")
                     await Assert.ThrowsAsync<GateBlockedException>(() => gate.ScanPromptAsync("test", new ScanOptions { Enforce = true }));
                 foreach (var field in new[] { "event_id", "policy_resolved", "decision" })
@@ -119,7 +120,7 @@ public sealed class GateTests
         Assert.Equal(1, handler.Refreshes);
         Assert.Equal(handler.Events[0]["id"]!.GetValue<string>(), handler.Events[1]["id"]!.GetValue<string>());
         Assert.Equal("agent-framework", handler.Events[0]["identity"]!["agent_source"]!.GetValue<string>());
-        Assert.Equal("0.8.1", handler.Events[0]["collector"]!["version"]!.GetValue<string>());
+        Assert.Equal("0.9.0", handler.Events[0]["collector"]!["version"]!.GetValue<string>());
         Assert.Equal("turn", handler.Events[0]["session"]!["correlation_id"]!.GetValue<string>());
         Assert.Null(handler.Events[0]["payload"]!["attachments"]);
         var denied = await gate.ScanPromptAsync("DENY");

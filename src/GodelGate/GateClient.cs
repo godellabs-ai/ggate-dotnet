@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -23,7 +24,7 @@ namespace GodelGate;
 /// open, as does a client that has not yet heard from the Console.</summary>
 public sealed class GateClient : IAsyncDisposable
 {
-    public const string Version = "0.8.1";
+    public const string Version = "0.9.0";
     public GateOptions Options { get; }
     private readonly HttpClient _http;
     private readonly Task<Dictionary<string, string>> _workloadIdentity;
@@ -37,6 +38,8 @@ public sealed class GateClient : IAsyncDisposable
     private DateTimeOffset _expires;
     private long _retryAfter, _pending;
     private bool _disposed;
+    // Sending a file takes longer than sending an event, and a scan that runs out of time pauses all others.
+    private static readonly TimeSpan MinDownloadTimeout = TimeSpan.FromSeconds(30);
     // What the Console said to do while it is down: per user (key "" when anonymous), for users not yet
     // scanned, and whether the failure behind the current cooldown was the Console being unreachable.
     private const int MaxOutageSubjects = 10_000;
@@ -81,6 +84,8 @@ public sealed class GateClient : IAsyncDisposable
             ["attachments"] = Wire.Node(options?.Attachments), ["thinking"] = options?.Thinking,
             ["stop_reason"] = options?.StopReason, ["usage"] = Wire.Node(options?.Usage), ["duration_ms"] = options?.DurationMs }, text, true, options, cancellationToken);
 
+    /// <summary>Scan a tool call before it runs. <paramref name="input"/> is the call's arguments, as an object or its JSON
+    /// text: the Console finds the packages a call adds by the names of its arguments.</summary>
     public Task<Decision> ScanToolCallAsync(string tool, object? input, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
         ScanAsync(new JsonObject { ["surface"] = "mcp_tool", ["tool"] = tool,
             ["server"] = options?.Server ?? options?.Framework ?? "generic", ["service"] = options?.Service,
@@ -110,11 +115,47 @@ public sealed class GateClient : IAsyncDisposable
             ["action"] = action, ["content"] = content }, content ?? path, false, options, cancellationToken);
     }
 
+    /// <summary>Scan a file the agent downloaded from <paramref name="url"/> for malware, before it is opened or run. Sends its
+    /// first 16 MiB, whatever CaptureFileText says, and never redacts them. Waits up to 30 seconds, or Timeout if that is
+    /// longer. A file that cannot be read is not scanned: a decision that allows it then has FailOpen set.</summary>
+    public Task<Decision> ScanDownloadAsync(string path, string url, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
+        ScanDownloadAsync(() => Download.FromPathAsync(path, cancellationToken), path, url, options, cancellationToken);
+
+    /// <summary>Scan downloaded content that is not in a file. The stream is read to its end and left open.</summary>
+    public Task<Decision> ScanDownloadAsync(Stream content, string filename, string url, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
+        ScanDownloadAsync(() => Download.FromStreamAsync(content, filename, cancellationToken), filename, url, options, cancellationToken);
+
+    /// <summary>Scan downloaded content that is in memory.</summary>
+    public Task<Decision> ScanDownloadAsync(byte[] content, string filename, string url, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
+        ScanDownloadAsync(new MemoryStream(content, writable: false), filename, url, options, cancellationToken);
+
+    private async Task<Decision> ScanDownloadAsync(Func<Task<JsonObject>> read, string path, string url, ScanOptions? options, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(url);
+        if (!Options.Enabled) return Decision.Pass();
+        JsonObject? file = null;
+        try
+        {
+            file = await read();
+            file["downloaded_from"] = Options.Redact ? Redact(url, out _) : url;
+        }
+        // The event is still sent: the Console's rules for the path and a Kill Switch lock apply without the file.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Trace.TraceWarning($"Gödel Gate: downloaded file not scanned for malware: {ex.Message}");
+        }
+        var decision = await ScanAsync(new JsonObject { ["surface"] = "file_write", ["path"] = path, ["action"] = "write",
+            ["content_len"] = file?["size"]!.DeepClone() }, path, false, options, ct, file);
+        if (file is null && !decision.Blocked) decision.Raw["fail_open"] = true;
+        return decision;
+    }
+
     public Task<Decision> ScanWebAsync(string url, string? method = null, ScanOptions? options = null, CancellationToken cancellationToken = default) =>
         ScanAsync(new JsonObject { ["surface"] = "web", ["url"] = url, ["method"] = method,
             ["domain"] = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : null }, url, false, options, cancellationToken);
 
-    private async Task<Decision> ScanAsync(JsonObject payload, string primaryText, bool post, ScanOptions? options, CancellationToken ct)
+    private async Task<Decision> ScanAsync(JsonObject payload, string primaryText, bool post, ScanOptions? options, CancellationToken ct,
+        JsonObject? download = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ct.ThrowIfCancellationRequested();
@@ -152,6 +193,7 @@ public sealed class GateClient : IAsyncDisposable
                 ["payload"] = payload },
             ["redaction"] = Wire.Node(new { redaction_count = redactions, content_sha256 = Options.Redact ?
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(primaryText))).ToLowerInvariant() : null }) };
+        if (download is not null) request["downloads"] = new JsonArray(download);
         RemoveNulls(request);
         Decision decision;
         if (wait) decision = await SendAsync(request, ct);
@@ -234,7 +276,7 @@ public sealed class GateClient : IAsyncDisposable
         if (DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _retryAfter))
             return Unavailable("Console unavailable (cooling down after failure)", subject, _cooldownOutage);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(Options.Timeout);
+        budget.CancelAfter(request.ContainsKey("downloads") && Options.Timeout < MinDownloadTimeout ? MinDownloadTimeout : Options.Timeout);
         try
         {
             var token = await TokenAsync(null, budget.Token);
@@ -331,6 +373,7 @@ public sealed class GateClient : IAsyncDisposable
         decision["model_status"] = result["model_status"]?.DeepClone() ?? new JsonObject { ["state"] = "unknown" };
         decision["pipeline_status"] = result["pipeline_status"]?.DeepClone();
         decision["document_intelligence"] = result["document_intelligence"]?.DeepClone();
+        decision["agent_notice"] = result["agent_notice"]?.DeepClone();
         return decision;
     }
 
@@ -403,6 +446,13 @@ public sealed class GateClient : IAsyncDisposable
         return kept.Count > 0 ? kept : null;
     }
 
+    private static string Redact(string text, out int count)
+    {
+        count = 0;
+        foreach (var regex in Secrets) { count += regex.Matches(text).Count; text = regex.Replace(text, "[REDACTED]"); }
+        return text;
+    }
+
     private static void Redact(JsonNode node, ref int count)
     {
         IEnumerable<(string? Key, int Index, JsonNode? Value)> children = node is JsonObject obj
@@ -412,7 +462,8 @@ public sealed class GateClient : IAsyncDisposable
         {
             if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text))
             {
-                foreach (var regex in Secrets) { count += regex.Matches(text).Count; text = regex.Replace(text, "[REDACTED]"); }
+                text = Redact(text, out var found);
+                count += found;
                 if (key is not null) node[key] = text; else node[index] = text;
             }
             else if (value is not null) Redact(value, ref count);

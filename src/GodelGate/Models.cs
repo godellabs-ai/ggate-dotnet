@@ -98,7 +98,7 @@ public sealed record Attachment
     public string? ContentBase64 { get; init; }
     public bool Truncated { get; init; }
 
-    private static readonly Dictionary<string, string> MimeTypes = new(StringComparer.OrdinalIgnoreCase) {
+    internal static readonly Dictionary<string, string> MimeTypes = new(StringComparer.OrdinalIgnoreCase) {
         [".txt"] = "text/plain", [".md"] = "text/markdown", [".csv"] = "text/csv", [".html"] = "text/html", [".json"] = "application/json",
         [".pdf"] = "application/pdf", [".png"] = "image/png", [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".gif"] = "image/gif",
         [".webp"] = "image/webp", [".wav"] = "audio/wav", [".mp3"] = "audio/mpeg", [".m4a"] = "audio/mp4", [".ogg"] = "audio/ogg",
@@ -211,6 +211,10 @@ public sealed class Decision
     public string? ConsoleOutageAction => ReadOutageAction("console_outage_action");
     public string? ConsoleOutageFallback => ReadOutageAction("console_outage_fallback");
     public string? DetectionUrl => Raw["detection_url"]?.GetValue<string>();
+    /// <summary>What to tell the agent about a package or a downloaded file. Present only when that alone decided a warn
+    /// (the agent decides what to do) or a block (it asks the user). Consoles before 0.9.0 send none.</summary>
+    public string? AgentNotice => Raw["agent_notice"] is JsonValue value && value.TryGetValue<string>(out var notice) && notice.Length > 0
+        ? notice : null;
     public JsonNode? Detection => Raw["detection"];
     public JsonNode? DocumentIntelligence => Raw["document_intelligence"];
     public JsonNode? ModelStatus => Raw["model_status"];
@@ -260,7 +264,8 @@ public sealed class Decision
 internal sealed class ConsoleUnreachableException(HttpStatusCode status)
     : HttpRequestException($"Console unavailable (HTTP {(int)status})", null, status);
 
-public class GateBlockedException(Decision decision) : Exception(decision.Message)
+/// <summary>Frameworks often hand an exception's message to the model, so it is the notice for the agent when there is one.</summary>
+public class GateBlockedException(Decision decision) : Exception(decision.AgentNotice ?? decision.Message)
 {
     public Decision Decision { get; } = decision;
 }
